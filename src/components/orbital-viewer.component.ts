@@ -1,15 +1,12 @@
-import { Component, ElementRef, viewChild, effect, inject, output, DestroyRef, afterNextRender, ChangeDetectionStrategy } from '@angular/core';
-import { CommonModule } from '@angular/common';
+import { Component, ElementRef, viewChild, effect, inject, output, DestroyRef, afterNextRender } from '@angular/core';
 import { OrbitalMathService } from '../services/orbital-math.service';
 import { OrbitalRenderingService } from '../services/orbital-rendering.service';
 import { OrbitalStateService } from '../services/orbital-state.service';
 
 @Component({
   selector: 'app-orbital-viewer',
-  imports: [CommonModule],
   templateUrl: './orbital-viewer.component.html',
-  styleUrl: './orbital-viewer.component.css',
-  changeDetection: ChangeDetectionStrategy.OnPush
+  styleUrl: './orbital-viewer.component.css'
 })
 export class OrbitalViewerComponent {
   container = viewChild.required<ElementRef<HTMLDivElement>>('rendererContainer');
@@ -49,7 +46,6 @@ export class OrbitalViewerComponent {
 
   private async initializeRenderer() {
     const el = this.container().nativeElement;
-
     const width = el.clientWidth || 300;
     const height = el.clientHeight || 300;
 

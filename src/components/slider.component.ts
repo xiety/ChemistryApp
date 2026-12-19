@@ -1,24 +1,19 @@
-import { Component, input, output, computed, ChangeDetectionStrategy } from '@angular/core';
-import { CommonModule } from '@angular/common';
+import { Component, input, model, computed } from '@angular/core';
 
 @Component({
   selector: 'app-slider',
-  imports: [CommonModule],
   templateUrl: './slider.component.html',
-  styleUrl: './slider.component.css',
-  changeDetection: ChangeDetectionStrategy.OnPush
+  styleUrl: './slider.component.css'
 })
 export class SliderComponent {
   label = input.required<string>();
-  value = input.required<number>();
+  value = model.required<number>();
   min = input.required<number>();
   max = input.required<number>();
   step = input<number>(1);
 
   markers = input<number[]>([]);
   valueFormatter = input<(v: number) => string | number>();
-
-  valueChange = output<number>();
 
   formattedValue = computed(() => {
     const val = this.value();
@@ -74,6 +69,6 @@ export class SliderComponent {
 
   onInput(event: Event) {
     const val = (event.target as HTMLInputElement).valueAsNumber;
-    this.valueChange.emit(val);
+    this.value.set(val);
   }
 }

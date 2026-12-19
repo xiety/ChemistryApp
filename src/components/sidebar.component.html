@@ -20,7 +20,7 @@
         <div class="orbital-group">
           @for (p of group.orbitals; track p.name) {
           <button (click)="state.selectPreset(p)" class="orbital-preset" [class.is-active]="state.isPresetActive(p)"
-            [class.is-inactive]="!state.isPresetActive(p)" [ngClass]="getOrbitalTypeClass(p.l)">
+            [class.is-inactive]="!state.isPresetActive(p)" [class]="getOrbitalTypeClass(p.l)">
             {{ p.name }}
           </button>
           }
@@ -31,12 +31,9 @@
     <div class="control-section">
       <span class="section-title spaced-top">Quantum Numbers</span>
       <div class="quantum-controls">
-        <app-slider label="Principal (n)" [value]="state.n()" [min]="1" [max]="7" (valueChange)="state.n.set($event)"
-          [valueFormatter]="formatInt" />
-        <app-slider label="Azimuthal (l)" [value]="state.l()" [min]="0" [max]="state.n() - 1"
-          (valueChange)="state.l.set($event)" [valueFormatter]="formatL" />
-        <app-slider label="Magnetic (m)" [value]="state.m()" [min]="0" [max]="state.l()"
-          (valueChange)="state.m.set($event)" [valueFormatter]="formatInt" />
+        <app-slider label="Principal (n)" [(value)]="state.n" [min]="1" [max]="7" [valueFormatter]="formatInt" />
+        <app-slider label="Azimuthal (l)" [(value)]="state.l" [min]="0" [max]="state.n() - 1" [valueFormatter]="formatL" />
+        <app-slider label="Magnetic (m)" [(value)]="state.m" [min]="0" [max]="state.l()" [valueFormatter]="formatInt" />
       </div>
     </div>
     }
@@ -88,51 +85,51 @@
       <div class="sliders-section">
 
         @if (state.showMesh()) {
-        <app-switch label="Wireframe" [checked]="state.wireframe()" (checkedChange)="state.wireframe.set($event)" />
-        <app-slider label="Resolution" [value]="state.resolution()" [min]="32" [max]="256" [step]="32"
-          (valueChange)="state.resolution.set($event)" [valueFormatter]="formatInt" />
+        <app-switch label="Wireframe" [(checked)]="state.wireframe" />
+        <app-slider label="Resolution" [(value)]="state.resolution" [min]="32" [max]="256" [step]="32"
+          [valueFormatter]="formatInt" />
         }
 
         @if (state.showCloud() || state.showSurface() || state.showIsoLines()) {
-        <app-slider label="Dithering" [value]="state.dithering()" [min]="0" [max]="1.0" [step]="0.05"
-          (valueChange)="state.dithering.set($event)" [valueFormatter]="formatFloat2" />
+        <app-slider label="Dithering" [(value)]="state.dithering" [min]="0" [max]="1.0" [step]="0.05"
+          [valueFormatter]="formatFloat2" />
 
-        <app-slider label="Ray Steps" [value]="state.rayStepCount()" [min]="32" [max]="256" [step]="16"
-          (valueChange)="state.rayStepCount.set($event)" [valueFormatter]="formatInt" />
+        <app-slider label="Ray Steps" [(value)]="state.rayStepCount" [min]="32" [max]="256" [step]="16"
+          [valueFormatter]="formatInt" />
         }
 
         @if(state.showCloud()) {
-        <app-slider label="Cloud Glow" [value]="state.glow()" [min]="0.5" [max]="3.0" [step]="0.1"
-          (valueChange)="state.glow.set($event)" [valueFormatter]="formatFloat1" />
+        <app-slider label="Cloud Glow" [(value)]="state.glow" [min]="0.5" [max]="3.0" [step]="0.1"
+          [valueFormatter]="formatFloat1" />
         }
 
         @if (state.showIsoLines()) {
-        <app-slider label="Contour Density" [value]="state.contourDensity()" [min]="10" [max]="100" [step]="5"
-          (valueChange)="state.contourDensity.set($event)" [valueFormatter]="formatInt" />
+        <app-slider label="Contour Density" [(value)]="state.contourDensity" [min]="10" [max]="100" [step]="5"
+          [valueFormatter]="formatInt" />
         }
 
         @if (state.showSurface() || state.showMesh()) {
-        <app-slider label="Opacity" [value]="state.opacity()" [min]="0.1" [max]="1.0" [step]="0.05"
-          (valueChange)="state.opacity.set($event)" [valueFormatter]="formatFloat2" />
-        <app-slider label="Surface Threshold" [value]="state.surfaceThreshold()" [min]="0.01" [max]="1.0" [step]="0.01"
-          (valueChange)="state.surfaceThreshold.set($event)" [valueFormatter]="formatFloat2" />
+        <app-slider label="Opacity" [(value)]="state.opacity" [min]="0.1" [max]="1.0" [step]="0.05"
+          [valueFormatter]="formatFloat2" />
+        <app-slider label="Surface Threshold" [(value)]="state.surfaceThreshold" [min]="0.01" [max]="1.0" [step]="0.01"
+          [valueFormatter]="formatFloat2" />
         }
 
         <div class="separator"></div>
 
-        <app-slider label="Slice X" [value]="state.sliceX()" [min]="-1.0" [max]="1.0" [step]="0.05"
-          (valueChange)="state.sliceX.set($event)" [valueFormatter]="formatFloat2" />
-        <app-slider label="Slice Y" [value]="state.sliceY()" [min]="-1.0" [max]="1.0" [step]="0.05"
-          (valueChange)="state.sliceY.set($event)" [valueFormatter]="formatFloat2" />
-        <app-slider label="Slice Z" [value]="state.sliceZ()" [min]="-1.0" [max]="1.0" [step]="0.05"
-          (valueChange)="state.sliceZ.set($event)" [valueFormatter]="formatFloat2" />
+        <app-slider label="Slice X" [(value)]="state.sliceX" [min]="-1.0" [max]="1.0" [step]="0.05"
+          [valueFormatter]="formatFloat2" />
+        <app-slider label="Slice Y" [(value)]="state.sliceY" [min]="-1.0" [max]="1.0" [step]="0.05"
+          [valueFormatter]="formatFloat2" />
+        <app-slider label="Slice Z" [(value)]="state.sliceZ" [min]="-1.0" [max]="1.0" [step]="0.05"
+          [valueFormatter]="formatFloat2" />
 
         <div class="separator"></div>
 
-        <app-switch label="Auto Rotate" [checked]="state.autoRotate()" (checkedChange)="state.autoRotate.set($event)" />
-        <app-slider label="Speed" [value]="state.rotationSpeed()" [min]="-2.0" [max]="2.0" [step]="0.1"
-          (valueChange)="state.rotationSpeed.set($event)" [markers]="[0]" [valueFormatter]="formatFloat1" />
-        <app-switch label="Show Stats" [checked]="state.showStats()" (checkedChange)="state.showStats.set($event)" />
+        <app-switch label="Auto Rotate" [(checked)]="state.autoRotate" />
+        <app-slider label="Speed" [(value)]="state.rotationSpeed" [min]="-2.0" [max]="2.0" [step]="0.1"
+          [markers]="[0]" [valueFormatter]="formatFloat1" />
+        <app-switch label="Show Stats" [(checked)]="state.showStats" />
       </div>
     </div>
     }

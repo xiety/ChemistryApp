@@ -1,15 +1,13 @@
-import { Component, inject, signal, ChangeDetectionStrategy } from '@angular/core';
-import { CommonModule } from '@angular/common';
+import { Component, inject, signal } from '@angular/core';
 import { OrbitalViewerComponent } from './components/orbital-viewer.component';
 import { SidebarComponent } from './components/sidebar.component';
 import { OrbitalStateService } from './services/orbital-state.service';
 
 @Component({
   selector: 'app-root',
-  imports: [CommonModule, OrbitalViewerComponent, SidebarComponent],
+  imports: [OrbitalViewerComponent, SidebarComponent],
   templateUrl: './app.component.html',
-  styleUrl: './app.component.css',
-  changeDetection: ChangeDetectionStrategy.OnPush
+  styleUrl: './app.component.css'
 })
 export class AppComponent {
   state = inject(OrbitalStateService);

@@ -1,5 +1,4 @@
-import { Component, inject, ChangeDetectionStrategy } from '@angular/core';
-import { CommonModule } from '@angular/common';
+import { Component, inject } from '@angular/core';
 import { SliderComponent } from './slider.component';
 import { SwitchComponent } from './switch.component';
 import { OrbitalStateService } from '../services/orbital-state.service';
@@ -7,10 +6,9 @@ import { ORBITAL_LABELS } from '../services/orbital-math.service';
 
 @Component({
   selector: 'app-sidebar',
-  imports: [CommonModule, SliderComponent, SwitchComponent],
+  imports: [SliderComponent, SwitchComponent],
   templateUrl: './sidebar.component.html',
-  styleUrl: './sidebar.component.css',
-  changeDetection: ChangeDetectionStrategy.OnPush
+  styleUrl: './sidebar.component.css'
 })
 export class SidebarComponent {
   state = inject(OrbitalStateService);

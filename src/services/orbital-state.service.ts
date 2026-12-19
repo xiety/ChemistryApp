@@ -1,16 +1,21 @@
-import { Injectable, signal, computed, effect, inject } from '@angular/core';
-import { OrbitalMathService, OrbitalGroup, QuantumState, ORBITAL_LABELS, OrbitalPreset } from './orbital-math.service';
+import { Service, signal, linkedSignal, computed, inject, DestroyRef } from '@angular/core';
+import { OrbitalMathService, OrbitalGroup, QuantumState, OrbitalPreset } from './orbital-math.service';
 import { DEFAULT_SETTINGS, ColorTheme } from './orbital-rendering.service';
 
-@Injectable({
-    providedIn: 'root'
-})
+@Service()
 export class OrbitalStateService {
     private mathService = inject(OrbitalMathService);
+    private destroyRef = inject(DestroyRef);
 
     n = signal(2);
-    l = signal(1);
-    m = signal(0);
+    l = linkedSignal<number, number>({
+        source: this.n,
+        computation: (currentN, previous) => Math.min(previous?.value ?? 1, currentN - 1)
+    });
+    m = linkedSignal<number, number>({
+        source: this.l,
+        computation: (currentL, previous) => Math.min(Math.max(previous?.value ?? 0, -currentL), currentL)
+    });
 
     currentState = computed<QuantumState>(() => ({
         n: this.n(),
@@ -40,34 +45,15 @@ export class OrbitalStateService {
     showControls = signal(true);
     activeTab = signal<'orbitals' | 'rendering'>('orbitals');
     isFullscreen = signal(false);
-    orbitalGroups = signal<OrbitalGroup[]>([]);
-    lName = computed(() => ORBITAL_LABELS[this.l()] || '?');
-
-    orbitalLabel = computed(() => {
-        const n = this.n();
-        const l = this.l();
-        const lChar = ORBITAL_LABELS[l] || '?';
-        return `${n}${lChar}`;
-    });
+    orbitalGroups = signal<OrbitalGroup[]>(this.mathService.getOrbitalGroups());
 
     constructor() {
-        this.orbitalGroups.set(this.mathService.getOrbitalGroups());
-
-        effect(() => {
-            const currentN = this.n();
-            const currentL = this.l();
-            const currentM = this.m();
-            const maxL = currentN - 1;
-            if (currentL > maxL) {
-                this.l.set(maxL);
-            }
-            if (Math.abs(currentM) > currentL) {
-                if (currentM > this.l()) this.m.set(this.l());
-            }
-        });
-
-        document.addEventListener('fullscreenchange', () => {
+        const onFullscreenChange = () => {
             this.isFullscreen.set(!!document.fullscreenElement);
+        };
+        document.addEventListener('fullscreenchange', onFullscreenChange);
+        this.destroyRef.onDestroy(() => {
+            document.removeEventListener('fullscreenchange', onFullscreenChange);
         });
     }
 

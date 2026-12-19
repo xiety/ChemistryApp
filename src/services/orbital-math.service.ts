@@ -1,4 +1,4 @@
-import { Injectable } from '@angular/core';
+import { Service } from '@angular/core';
 
 export const ORBITAL_LABELS = ['s', 'p', 'd', 'f', 'g', 'h', 'i'];
 
@@ -23,14 +23,10 @@ export interface NormalizationConstants {
   boxScale: number;
 }
 
-@Injectable({
-  providedIn: 'root'
-})
+@Service()
 export class OrbitalMathService {
 
   private factCache: number[] = [1, 1];
-
-  constructor() { }
 
   getOrbitalGroups(): OrbitalGroup[] {
     const groups: OrbitalGroup[] = [];
@@ -82,7 +78,6 @@ export class OrbitalMathService {
   }
 
   generateData(state: QuantumState, size: number): Float32Array {
-    const { n } = state;
     const totalSize = size * size * size;
     const data = new Float32Array(totalSize);
 
@@ -136,7 +131,7 @@ export class OrbitalMathService {
     return data;
   }
 
-  applyGaussianSmooth(data: Float32Array, size: number, passes: number = 2): void {
+  applyGaussianSmooth(data: Float32Array, size: number, passes = 2): void {
     const len = data.length;
     const temp = new Float32Array(len);
     const layerSize = size * size;
@@ -207,7 +202,7 @@ export class OrbitalMathService {
       const cosTheta = z / r;
       const legendre = this.legendre(l, m, cosTheta);
 
-      let angular = 0;
+      let angular: number;
 
       if (m === 0) {
         angular = angNorm * legendre;
@@ -245,7 +240,7 @@ export class OrbitalMathService {
   }
 
   private laguerre(n: number, alpha: number, x: number): number {
-    let result = 1.0;
+    let result: number;
 
     if (n === 0) {
       result = 1.0;
@@ -288,7 +283,7 @@ export class OrbitalMathService {
       if (l === absM) {
         result = pmm;
       } else {
-        let pmm1 = x * (2.0 * absM + 1.0) * pmm;
+        const pmm1 = x * (2.0 * absM + 1.0) * pmm;
         if (l === absM + 1) {
           result = pmm1;
         } else {

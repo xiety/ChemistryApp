@@ -1,4 +1,4 @@
-import { Injectable, inject, DestroyRef } from '@angular/core';
+import { Service, inject, DestroyRef } from '@angular/core';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { MarchingCubes } from 'three/addons/objects/MarchingCubes.js';
@@ -57,9 +57,7 @@ export const DEFAULT_SETTINGS: RenderSettings = {
   rayStepCount: 96
 };
 
-@Injectable({
-  providedIn: 'root'
-})
+@Service()
 export class OrbitalRenderingService {
   private mathService = inject(OrbitalMathService);
   private destroyRef = inject(DestroyRef);
@@ -77,13 +75,13 @@ export class OrbitalRenderingService {
   private meshMaterial?: THREE.ShaderMaterial;
   private volumeTexture?: THREE.Data3DTexture;
 
-  private gradientMaps: { [key: number]: THREE.DataTexture; } = {};
+  private gradientMaps: Record<number, THREE.DataTexture> = {};
 
   private radialTextureCurr!: THREE.DataTexture;
   private radialTexturePrev!: THREE.DataTexture;
   private readonly RADIAL_SAMPLES = 4096;
 
-  private animationFrameId: number = 0;
+  private animationFrameId = 0;
   private isInitialized = false;
   private targetState: QuantumState = { n: 2, l: 1, m: 0 };
   private transitionStartTime = 0;
