@@ -23,6 +23,11 @@ export interface NormalizationConstants {
   boxScale: number;
 }
 
+export interface ParticleSamples {
+  positions: Float32Array;
+  seeds: Float32Array;
+}
+
 @Service()
 export class OrbitalMathService {
 
@@ -117,18 +122,122 @@ export class OrbitalMathService {
     const { n, l } = state;
 
     for (let i = 0; i < samples; i++) {
-      const u = i / (samples - 1);
-      const r = u * maxRadius;
-
-      const rho = (2.0 * r) / n;
-      const laguerre = this.laguerre(n - l - 1, 2 * l + 1, rho);
-
-      const radial = radNorm * Math.pow(rho, l) * Math.exp(-rho * 0.5) * laguerre;
-
-      data[i] = radial;
+      data[i] = this.evaluateRadial((i / (samples - 1)) * maxRadius, n, l, radNorm);
     }
 
     return data;
+  }
+
+  generateParticleSamples(state: QuantumState, count: number): ParticleSamples {
+    const positions = new Float32Array(count * 3);
+    const seeds = new Float32Array(count);
+
+    const { radNorm, boxScale } = this.getNormalizationConstants(state);
+    const { n, l, m } = state;
+    const invBoxScale = 1.0 / boxScale;
+
+    const maxR = boxScale * 0.99;
+    const radialCdf = this.buildNormalizedCdf(
+      1024,
+      (u) => {
+        const r = u * maxR;
+        const radial = this.evaluateRadial(r, n, l, radNorm);
+        return r * r * radial * radial;
+      }
+    );
+
+    const thetaCdf = this.buildNormalizedCdf(
+      512,
+      (u) => {
+        const p = this.legendre(l, m, -1.0 + 2.0 * u);
+        return p * p;
+      }
+    );
+
+    const absM = Math.abs(m);
+    const phiCdf = m === 0 ? null : this.buildNormalizedCdf(
+      512,
+      (u) => {
+        const phi = 2.0 * Math.PI * u;
+        const v = m > 0 ? Math.cos(absM * phi) : Math.sin(absM * phi);
+        return v * v;
+      }
+    );
+
+    let rngState = ((n * 73856093) ^ (l * 19349663) ^ (m * 83492791) ^ 0x51f49a7d) >>> 0;
+    const rand = () => {
+      rngState = (rngState + 0x6d2b79f5) >>> 0;
+      let t = rngState;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+
+    for (let i = 0; i < count; i++) {
+      const uR = this.sampleCdf(radialCdf, rand());
+      const r = uR * maxR;
+
+      const uT = this.sampleCdf(thetaCdf, rand());
+      const cosTheta = -1.0 + 2.0 * uT;
+      const sinTheta = Math.sqrt(Math.max(0.0, 1.0 - cosTheta * cosTheta));
+
+      const uP = phiCdf ? this.sampleCdf(phiCdf, rand()) : rand();
+      const phi = uP * 2.0 * Math.PI;
+
+      const px = r * sinTheta * Math.cos(phi);
+      const py = r * sinTheta * Math.sin(phi);
+      const pz = r * cosTheta;
+
+      const i3 = i * 3;
+      positions[i3] = px * invBoxScale;
+      positions[i3 + 1] = py * invBoxScale;
+      positions[i3 + 2] = pz * invBoxScale;
+      seeds[i] = rand();
+    }
+
+    return { positions, seeds };
+  }
+
+  private buildNormalizedCdf(bins: number, pdfFn: (u: number) => number): Float64Array {
+    const cdf = new Float64Array(bins);
+    const invLast = 1.0 / (bins - 1);
+
+    let prevPdf = pdfFn(0);
+    let sum = 0;
+    cdf[0] = 0;
+    for (let i = 1; i < bins; i++) {
+      const p = pdfFn(i * invLast);
+      sum += 0.5 * (p + prevPdf);
+      cdf[i] = sum;
+      prevPdf = p;
+    }
+
+    const invSum = sum > 1e-30 ? 1.0 / sum : 1.0;
+    for (let i = 1; i < bins; i++) {
+      cdf[i] *= invSum;
+    }
+    cdf[bins - 1] = 1.0;
+    return cdf;
+  }
+
+  private sampleCdf(cdf: Float64Array, u: number): number {
+    const len = cdf.length;
+    let lo = 0;
+    let hi = len - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (cdf[mid] < u) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    if (lo === 0) return 0.0;
+    const prev = cdf[lo - 1];
+    const curr = cdf[lo];
+    const denom = curr - prev;
+    const frac = denom > 1e-12 ? (u - prev) / denom : 0.0;
+    return (lo - 1 + frac) / (len - 1);
   }
 
   applyGaussianSmooth(data: Float32Array, size: number, passes = 2): void {
@@ -195,9 +304,7 @@ export class OrbitalMathService {
       const r = Math.sqrt(r2);
       const { n, l, m } = state;
 
-      const rho = (2.0 * r) / n;
-      const laguerre = this.laguerre(n - l - 1, 2 * l + 1, rho);
-      const radial = radNorm * Math.pow(rho, l) * Math.exp(-rho * 0.5) * laguerre;
+      const radial = this.evaluateRadial(r, n, l, radNorm);
 
       const cosTheta = z / r;
       const legendre = this.legendre(l, m, cosTheta);
@@ -219,6 +326,12 @@ export class OrbitalMathService {
     }
 
     return val;
+  }
+
+  private evaluateRadial(r: number, n: number, l: number, radNorm: number): number {
+    const rho = (2.0 * r) / n;
+    const laguerre = this.laguerre(n - l - 1, 2 * l + 1, rho);
+    return radNorm * Math.pow(rho, l) * Math.exp(-rho * 0.5) * laguerre;
   }
 
   private factorial(n: number): number {

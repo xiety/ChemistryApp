@@ -42,14 +42,13 @@
       <div class="control-group">
         <span class="section-title">Color Mode</span>
         <div class="segmented-control">
-          <button (click)="state.colorTheme.set(0)" class="control-option"
-            [class.is-selected]="state.colorTheme() === 0" [class.is-unselected]="state.colorTheme() !== 0">
-            Phase
+          @for (theme of colorThemes; track theme.value) {
+          <button (click)="state.colorTheme.set(theme.value)" class="control-option"
+            [class.is-selected]="state.colorTheme() === theme.value"
+            [class.is-unselected]="state.colorTheme() !== theme.value">
+            {{ theme.label }}
           </button>
-          <button (click)="state.colorTheme.set(1)" class="control-option"
-            [class.is-selected]="state.colorTheme() === 1" [class.is-unselected]="state.colorTheme() !== 1">
-            Heatmap
-          </button>
+          }
         </div>
       </div>
       <div class="control-group">
@@ -77,12 +76,35 @@
             <div class="status-dot" [class.status-on]="state.showMesh()" [class.status-off]="!state.showMesh()"></div>
             Mesh
           </button>
+          <button class="layer-card" [class.is-active]="state.showParticles()"
+            [class.is-inactive]="!state.showParticles()" (click)="toggleParticles()">
+            <div class="status-dot" [class.status-on]="state.showParticles()"
+              [class.status-off]="!state.showParticles()"></div>
+            Particles
+          </button>
+          <button class="layer-card" [class.is-active]="state.showSlicePlane()"
+            [class.is-inactive]="!state.showSlicePlane()" (click)="toggleSlicePlane()">
+            <div class="status-dot" [class.status-on]="state.showSlicePlane()"
+              [class.status-off]="!state.showSlicePlane()"></div>
+            Slice Plane
+          </button>
         </div>
       </div>
 
       <div class="separator"></div>
 
       <div class="sliders-section">
+
+        @if (state.showParticles()) {
+        <app-slider label="Dot Count" [(value)]="state.particleCount" [min]="10000" [max]="120000" [step]="5000"
+          [valueFormatter]="formatCount" />
+        <app-slider label="Dot Size" [(value)]="state.particleSize" [min]="0.6" [max]="4.0" [step]="0.1"
+          [valueFormatter]="formatFloat1" />
+        <app-slider label="Shimmer" [(value)]="state.particleShimmer" [min]="0.0" [max]="1.0" [step]="0.05"
+          [valueFormatter]="formatFloat2" />
+        <app-slider label="Spin Current" [(value)]="state.spinCurrent" [min]="0.0" [max]="0.5" [step]="0.01"
+          [valueFormatter]="formatFloat2" />
+        }
 
         @if (state.showMesh()) {
         <app-switch label="Wireframe" [(checked)]="state.wireframe" />
@@ -98,19 +120,22 @@
           [valueFormatter]="formatInt" />
         }
 
-        @if(state.showCloud()) {
-        <app-slider label="Cloud Glow" [(value)]="state.glow" [min]="0.5" [max]="3.0" [step]="0.1"
+        @if(state.showCloud() || state.showParticles() || state.showSlicePlane()) {
+        <app-slider label="Glow" [(value)]="state.glow" [min]="0.5" [max]="3.0" [step]="0.1"
           [valueFormatter]="formatFloat1" />
         }
 
-        @if (state.showIsoLines()) {
+        @if (state.showIsoLines() || state.showSlicePlane()) {
         <app-slider label="Contour Density" [(value)]="state.contourDensity" [min]="10" [max]="100" [step]="5"
           [valueFormatter]="formatInt" />
         }
 
-        @if (state.showSurface() || state.showMesh()) {
+        @if (state.showSurface() || state.showMesh() || state.showParticles() || state.showSlicePlane()) {
         <app-slider label="Opacity" [(value)]="state.opacity" [min]="0.1" [max]="1.0" [step]="0.05"
           [valueFormatter]="formatFloat2" />
+        }
+
+        @if (state.showSurface() || state.showMesh()) {
         <app-slider label="Surface Threshold" [(value)]="state.surfaceThreshold" [min]="0.01" [max]="1.0" [step]="0.01"
           [valueFormatter]="formatFloat2" />
         }

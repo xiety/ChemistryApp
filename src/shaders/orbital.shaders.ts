@@ -88,15 +88,26 @@ export const QUANTUM_MATH = `
 
 export const COMMON_COLOR_FN = `
   vec3 getOrbitalColor(float val) {
-      float t = 0.0;
+    float signedT = clamp(val * 0.5 + 0.5, 0.01, 0.99);
+    float absT = clamp(abs(val) * 1.2, 0.0, 1.0);
+    float t = mix(signedT, absT, step(0.5, uUseAbsoluteVal));
+    return texture2D(uGradientMap, vec2(t, 0.5)).rgb;
+  }
+`;
 
-      if (uUseAbsoluteVal > 0.5) {
-         t = clamp(abs(val) * 1.2, 0.0, 1.0);
-      } else {
-         t = clamp(val * 0.5 + 0.5, 0.01, 0.99);
-      }
-
-      return texture2D(uGradientMap, vec2(t, 0.5)).rgb;
+export const INTERPOLATED_WAVEFUNCTION_FN = `
+  float getInterpolatedWavefunction(vec3 p) {
+    float finalVal = 0.0;
+    if (uMix < 0.001) {
+      finalVal = getWavefunction(p, uPrevL, uPrevM, uPrevScale, uPrevAngNorm, uPrevRadialMap, uPrevMaxRad);
+    } else if (uMix > 0.999) {
+      finalVal = getWavefunction(p, uL, uM, uScale, uAngNorm, uRadialMap, uMaxRad);
+    } else {
+      float valPrev = getWavefunction(p, uPrevL, uPrevM, uPrevScale, uPrevAngNorm, uPrevRadialMap, uPrevMaxRad);
+      float valTarget = getWavefunction(p, uL, uM, uScale, uAngNorm, uRadialMap, uMaxRad);
+      finalVal = mix(valPrev, valTarget, uMix);
+    }
+    return finalVal;
   }
 `;
 
@@ -165,20 +176,7 @@ export const FRAGMENT_SHADER = `
     return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
   }
 
-  float getInterpolatedWavefunction(vec3 p) {
-      float finalVal = 0.0;
-
-      if (uMix < 0.001) {
-          finalVal = getWavefunction(p, uPrevL, uPrevM, uPrevScale, uPrevAngNorm, uPrevRadialMap, uPrevMaxRad);
-      } else if (uMix > 0.999) {
-          finalVal = getWavefunction(p, uL, uM, uScale, uAngNorm, uRadialMap, uMaxRad);
-      } else {
-          float valPrev = getWavefunction(p, uPrevL, uPrevM, uPrevScale, uPrevAngNorm, uPrevRadialMap, uPrevMaxRad);
-          float valTarget = getWavefunction(p, uL, uM, uScale, uAngNorm, uRadialMap, uMaxRad);
-          finalVal = mix(valPrev, valTarget, uMix);
-      }
-      return finalVal;
-  }
+  ${INTERPOLATED_WAVEFUNCTION_FN}
 
   vec3 getNormal(vec3 p) {
     float eps = 0.005;

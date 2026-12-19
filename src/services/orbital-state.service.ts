@@ -34,6 +34,12 @@ export class OrbitalStateService {
     showIsoLines = signal(DEFAULT_SETTINGS.showIsoLines);
     showSurface = signal(DEFAULT_SETTINGS.showSurface);
     showMesh = signal(DEFAULT_SETTINGS.showMesh);
+    showParticles = signal(DEFAULT_SETTINGS.showParticles);
+    showSlicePlane = signal(DEFAULT_SETTINGS.showSlicePlane);
+    particleCount = signal(DEFAULT_SETTINGS.particleCount);
+    particleSize = signal(DEFAULT_SETTINGS.particleSize);
+    particleShimmer = signal(DEFAULT_SETTINGS.particleShimmer);
+    spinCurrent = signal(DEFAULT_SETTINGS.spinCurrent);
     wireframe = signal(DEFAULT_SETTINGS.wireframe);
     showStats = signal(DEFAULT_SETTINGS.showStats);
     sliceX = signal(DEFAULT_SETTINGS.sliceX);

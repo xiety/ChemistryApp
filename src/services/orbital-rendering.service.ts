@@ -7,11 +7,29 @@ import CustomShaderMaterial from 'three-custom-shader-material/vanilla';
 import Stats from 'three/addons/libs/stats.module.js';
 import { VERTEX_SHADER, FRAGMENT_SHADER } from '../shaders/orbital.shaders';
 import { MESH_VERTEX_SHADER, MESH_FRAGMENT_SHADER } from '../shaders/csm.shaders';
+import {
+  PARTICLE_VERTEX_SHADER,
+  PARTICLE_FRAGMENT_SHADER,
+  SLICE_VERTEX_SHADER,
+  SLICE_FRAGMENT_SHADER,
+  SIM_VERTEX_SHADER,
+  SIM_INIT_FRAGMENT_SHADER,
+  SIM_ADVECT_FRAGMENT_SHADER
+} from '../shaders/particle.shaders';
 import { OrbitalMathService, QuantumState } from './orbital-math.service';
 
 THREE.ColorManagement.enabled = false;
 
-export type ColorTheme = 0 | 1;
+export enum ColorTheme {
+  Phase = 0,
+  Heatmap = 1,
+  Rainbow = 2
+}
+
+const CURRENT_QUANTUM_KEYS = ['uL', 'uM', 'uScale', 'uAngNorm', 'uMaxRad'] as const;
+const PREV_QUANTUM_KEYS = ['uPrevL', 'uPrevM', 'uPrevScale', 'uPrevAngNorm', 'uPrevMaxRad'] as const;
+const MAX_RAD_MULT = 1.74;
+const BASELINE_PARTICLE_COUNT = 35000.0;
 
 export interface RenderSettings {
   state: QuantumState;
@@ -21,6 +39,12 @@ export interface RenderSettings {
   showSurface: boolean;
   showCloud: boolean;
   showMesh: boolean;
+  showParticles: boolean;
+  showSlicePlane: boolean;
+  particleCount: number;
+  particleSize: number;
+  particleShimmer: number;
+  spinCurrent: number;
   wireframe: boolean;
   showStats: boolean;
   contourDensity: number;
@@ -38,11 +62,17 @@ export interface RenderSettings {
 export const DEFAULT_SETTINGS: RenderSettings = {
   state: { n: 2, l: 1, m: 0 },
   glow: 1.5,
-  colorTheme: 0,
+  colorTheme: ColorTheme.Phase,
   showIsoLines: false,
-  showSurface: false,
-  showCloud: true,
+  showSurface: true,
+  showCloud: false,
   showMesh: false,
+  showParticles: false,
+  showSlicePlane: false,
+  particleCount: 45000,
+  particleSize: 1.8,
+  particleShimmer: 0.45,
+  spinCurrent: 0.0,
   wireframe: false,
   showStats: true,
   contourDensity: 50,
@@ -56,6 +86,20 @@ export const DEFAULT_SETTINGS: RenderSettings = {
   opacity: 1.0,
   rayStepCount: 96
 };
+
+interface SlicePlaneEntry {
+  mesh: THREE.Mesh;
+  material: THREE.ShaderMaterial;
+  axis: 'x' | 'y' | 'z';
+}
+
+interface ParticleLayer {
+  points: THREE.Points;
+  geometry: THREE.BufferGeometry;
+  material: THREE.ShaderMaterial;
+  count: number;
+  stateKey: string;
+}
 
 @Service()
 export class OrbitalRenderingService {
@@ -75,18 +119,39 @@ export class OrbitalRenderingService {
   private meshMaterial?: THREE.ShaderMaterial;
   private volumeTexture?: THREE.Data3DTexture;
 
-  private gradientMaps: Record<number, THREE.DataTexture> = {};
+  private currParticles?: ParticleLayer;
+  private prevParticles?: ParticleLayer;
+
+  private simScene?: THREE.Scene;
+  private simCamera?: THREE.OrthographicCamera;
+  private simQuad?: THREE.Mesh;
+  private simInitMaterial?: THREE.ShaderMaterial;
+  private simAdvectMaterial?: THREE.ShaderMaterial;
+  private simRTs?: [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget];
+  private simTexSize = 0;
+  private simTexType: THREE.TextureDataType = THREE.FloatType;
+  private simReadIdx = 0;
+  private hasSimState = false;
+  private spinCurrent = DEFAULT_SETTINGS.spinCurrent;
+
+  private slicePlaneGeometry?: THREE.PlaneGeometry;
+  private slicePlanes: SlicePlaneEntry[] = [];
+
+  private gradientMaps: Partial<Record<ColorTheme, THREE.DataTexture>> = {};
 
   private radialTextureCurr!: THREE.DataTexture;
   private radialTexturePrev!: THREE.DataTexture;
   private readonly RADIAL_SAMPLES = 4096;
 
   private animationFrameId = 0;
+  private startTime = 0;
+  private lastFrameTime = 0;
   private isInitialized = false;
   private targetState: QuantumState = { n: 2, l: 1, m: 0 };
   private transitionStartTime = 0;
   private isTransitioning = false;
   private readonly transitionDuration = 1000;
+  private pixelRatio = 1;
 
   constructor() {
     this.destroyRef.onDestroy(() => {
@@ -96,25 +161,35 @@ export class OrbitalRenderingService {
 
   init(container: HTMLElement, width: number, height: number) {
     if (this.isInitialized) return;
+    this.startTime = performance.now();
     this.initStats(container);
     this.initScene(container, width, height);
     this.generateGradientMaps();
     this.initRadialTextures();
     this.setupLights();
     this.setupProceduralBox();
+    this.setupParticles();
+    this.setupSimulation();
+    this.setupSlicePlanes();
     this.isInitialized = true;
     this.resize(width, height);
   }
 
   start() {
     if (!this.animationFrameId) {
+      this.startTime = performance.now();
+      this.lastFrameTime = this.startTime;
       this.animate();
     }
   }
 
   async precompileAsync() {
-    if (this.renderer && this.scene && this.camera) {
+    if (!this.renderer || !this.scene || !this.camera) return;
+    const supported = this.renderer.getContext().getSupportedExtensions();
+    if (supported && supported.includes('KHR_parallel_shader_compile')) {
       await this.renderer.compileAsync(this.scene, this.camera);
+    } else {
+      this.renderer.compile(this.scene, this.camera);
     }
   }
 
@@ -148,34 +223,29 @@ export class OrbitalRenderingService {
     this.controls.minDistance = 0;
     this.controls.maxDistance = 40;
     this.controls.autoRotate = true;
+
+    const exts = this.renderer.getContext().getSupportedExtensions();
+    this.simTexType = exts && exts.includes('EXT_color_buffer_float') ? THREE.FloatType : THREE.HalfFloatType;
+  }
+
+  private createRadialTexture(): THREE.DataTexture {
+    const tex = new THREE.DataTexture(
+      new Float32Array(this.RADIAL_SAMPLES),
+      this.RADIAL_SAMPLES,
+      1,
+      THREE.RedFormat,
+      THREE.FloatType
+    );
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.needsUpdate = true;
+    return tex;
   }
 
   private initRadialTextures() {
-    const dataCurr = new Float32Array(this.RADIAL_SAMPLES);
-    this.radialTextureCurr = new THREE.DataTexture(
-      dataCurr,
-      this.RADIAL_SAMPLES,
-      1,
-      THREE.RedFormat,
-      THREE.FloatType
-    );
-    this.radialTextureCurr.minFilter = THREE.LinearFilter;
-    this.radialTextureCurr.magFilter = THREE.LinearFilter;
-    this.radialTextureCurr.wrapS = THREE.ClampToEdgeWrapping;
-    this.radialTextureCurr.needsUpdate = true;
-
-    const dataPrev = new Float32Array(this.RADIAL_SAMPLES);
-    this.radialTexturePrev = new THREE.DataTexture(
-      dataPrev,
-      this.RADIAL_SAMPLES,
-      1,
-      THREE.RedFormat,
-      THREE.FloatType
-    );
-    this.radialTexturePrev.minFilter = THREE.LinearFilter;
-    this.radialTexturePrev.magFilter = THREE.LinearFilter;
-    this.radialTexturePrev.wrapS = THREE.ClampToEdgeWrapping;
-    this.radialTexturePrev.needsUpdate = true;
+    this.radialTextureCurr = this.createRadialTexture();
+    this.radialTexturePrev = this.createRadialTexture();
   }
 
   updateData(data: Float32Array, res: number, threshold: number) {
@@ -225,6 +295,7 @@ export class OrbitalRenderingService {
 
   updateSettings(s: RenderSettings) {
     if (!this.isInitialized || !this.volMaterial) return;
+    this.spinCurrent = s.spinCurrent;
     this.updateStateLogic(s.state);
     this.updateUniforms(s);
     this.updateMeshVisibility(s);
@@ -254,7 +325,6 @@ export class OrbitalRenderingService {
       this.targetState = { ...newState };
       const norms = this.mathService.getNormalizationConstants(this.targetState);
 
-      const MAX_RAD_MULT = 1.74;
       const maxRad = norms.boxScale * MAX_RAD_MULT;
 
       const radialData = this.mathService.generateRadialBuffer(
@@ -274,15 +344,79 @@ export class OrbitalRenderingService {
       u['uMaxRad'].value = maxRad;
 
       u['uMix'].value = 0.0;
+
+      for (const entry of this.slicePlanes) {
+        this.copyQuantumUniforms(entry.material.uniforms, true, 0.0);
+      }
+      for (const layer of this.getParticleLayers()) {
+        this.copyQuantumUniforms(layer.material.uniforms, true, 0.0);
+      }
+
       this.transitionStartTime = performance.now();
       this.isTransitioning = true;
     }
   }
 
+  private getParticleLayers(): ParticleLayer[] {
+    const layers: ParticleLayer[] = [];
+    if (this.currParticles) layers.push(this.currParticles);
+    if (this.prevParticles) layers.push(this.prevParticles);
+    return layers;
+  }
+
+  private setParticleUniform(name: string, value: unknown) {
+    for (const layer of this.getParticleLayers()) {
+      layer.material.uniforms[name].value = value;
+    }
+  }
+
+  private computeParticleAlphaScale(count: number): number {
+    return Math.pow(BASELINE_PARTICLE_COUNT / Math.max(count, 5000.0), 0.36);
+  }
+
+  private createQuantumUniforms(includePrev: boolean): Record<string, THREE.IUniform> {
+    const vu = this.volMaterial.uniforms;
+    const set: Record<string, THREE.IUniform> = {
+      uL: { value: vu['uL'].value },
+      uM: { value: vu['uM'].value },
+      uScale: { value: vu['uScale'].value },
+      uAngNorm: { value: vu['uAngNorm'].value },
+      uMaxRad: { value: vu['uMaxRad'].value },
+      uRadialMap: { value: this.radialTextureCurr }
+    };
+    if (includePrev) {
+      set['uPrevL'] = { value: vu['uPrevL'].value };
+      set['uPrevM'] = { value: vu['uPrevM'].value };
+      set['uPrevScale'] = { value: vu['uPrevScale'].value };
+      set['uPrevAngNorm'] = { value: vu['uPrevAngNorm'].value };
+      set['uPrevMaxRad'] = { value: vu['uPrevMaxRad'].value };
+      set['uPrevRadialMap'] = { value: this.radialTexturePrev };
+    }
+    return set;
+  }
+
+  private copyQuantumUniforms(target: Record<string, THREE.IUniform>, includePrev: boolean, mixValue?: number) {
+    const vu = this.volMaterial.uniforms;
+    for (const key of CURRENT_QUANTUM_KEYS) {
+      target[key].value = vu[key].value;
+    }
+    target['uRadialMap'].value = this.radialTextureCurr;
+    if (includePrev) {
+      for (const key of PREV_QUANTUM_KEYS) {
+        target[key].value = vu[key].value;
+      }
+      target['uPrevRadialMap'].value = this.radialTexturePrev;
+    }
+    if (mixValue !== undefined) {
+      target['uMix'].value = mixValue;
+    }
+  }
+
   private updateUniforms(s: RenderSettings) {
     const u = this.volMaterial.uniforms;
-    const map = this.gradientMaps[s.colorTheme] || this.gradientMaps[0];
-    const useAbs = s.colorTheme === 0 ? 0.0 : 1.0;
+    const map = this.gradientMaps[s.colorTheme] ?? this.gradientMaps[ColorTheme.Phase];
+    if (!map) return;
+    const useAbs = s.colorTheme === ColorTheme.Heatmap || s.colorTheme === ColorTheme.Rainbow ? 1.0 : 0.0;
 
     u['uGlow'].value = s.glow;
     u['uGradientMap'].value = map;
@@ -308,6 +442,67 @@ export class OrbitalRenderingService {
       this.meshMaterial.opacity = s.opacity;
       this.meshMaterial.wireframe = s.wireframe;
     }
+
+    const alphaScale = this.computeParticleAlphaScale(s.particleCount);
+    for (const layer of this.getParticleLayers()) {
+      const pu = layer.material.uniforms;
+      pu['uGradientMap'].value = map;
+      pu['uUseAbsoluteVal'].value = useAbs;
+      pu['uGlow'].value = s.glow;
+      pu['uOpacity'].value = s.opacity;
+      pu['uPointSize'].value = s.particleSize;
+      pu['uShimmer'].value = s.particleShimmer;
+      pu['uPixelRatio'].value = this.pixelRatio;
+      pu['uSliceX'].value = s.sliceX;
+      pu['uSliceY'].value = s.sliceY;
+      pu['uSliceZ'].value = s.sliceZ;
+      pu['uAlphaScale'].value = alphaScale;
+    }
+
+    this.updateSlicePlanes(s, map, useAbs);
+  }
+
+  private updateSlicePlanes(s: RenderSettings, map: THREE.DataTexture, useAbs: number) {
+    const hasAnySlice = s.sliceX < 0.99 || s.sliceY < 0.99 || s.sliceZ < 0.99;
+
+    for (const entry of this.slicePlanes) {
+      const su = entry.material.uniforms;
+      su['uGradientMap'].value = map;
+      su['uUseAbsoluteVal'].value = useAbs;
+      su['uOpacity'].value = s.opacity;
+      su['uContourFreq'].value = s.contourDensity;
+      su['uGlow'].value = s.glow;
+      su['uSliceX'].value = s.sliceX;
+      su['uSliceY'].value = s.sliceY;
+      su['uSliceZ'].value = s.sliceZ;
+
+      if (!s.showSlicePlane) {
+        entry.mesh.visible = false;
+        continue;
+      }
+
+      if (hasAnySlice) {
+        if (entry.axis === 'x') {
+          entry.mesh.visible = s.sliceX < 0.99;
+          entry.mesh.position.set(s.sliceX, 0, 0);
+          su['uPlaneOffset'].value = s.sliceX;
+        } else if (entry.axis === 'y') {
+          entry.mesh.visible = s.sliceY < 0.99;
+          entry.mesh.position.set(0, s.sliceY, 0);
+          su['uPlaneOffset'].value = s.sliceY;
+        } else {
+          entry.mesh.visible = s.sliceZ < 0.99;
+          entry.mesh.position.set(0, 0, s.sliceZ);
+          su['uPlaneOffset'].value = s.sliceZ;
+        }
+      } else {
+        entry.mesh.visible = entry.axis === 'y';
+        if (entry.axis === 'y') {
+          entry.mesh.position.set(0, 0, 0);
+          su['uPlaneOffset'].value = 0.0;
+        }
+      }
+    }
   }
 
   private updateMeshVisibility(s: RenderSettings) {
@@ -325,6 +520,84 @@ export class OrbitalRenderingService {
         if (s.showMesh) this.marchingCubes.update();
       }
     }
+
+    if (this.currParticles && this.prevParticles) {
+      this.currParticles.points.visible = s.showParticles;
+      if (s.showParticles) {
+        const key = `${s.state.n}:${s.state.l}:${s.state.m}:${s.particleCount}`;
+        if (key !== this.currParticles.stateKey) {
+          this.syncParticles(s.state, s.particleCount, key);
+        }
+        this.prevParticles.points.visible = this.isTransitioning && this.prevParticles.count > 0;
+      } else {
+        this.prevParticles.points.visible = false;
+      }
+    }
+  }
+
+  private buildUvBuffer(count: number, texSize: number): Float32Array {
+    const uvs = new Float32Array(count * 2);
+    const inv = 1.0 / texSize;
+    for (let i = 0; i < count; i++) {
+      uvs[i * 2] = ((i % texSize) + 0.5) * inv;
+      uvs[i * 2 + 1] = (Math.floor(i / texSize) + 0.5) * inv;
+    }
+    return uvs;
+  }
+
+  private writeLayerBuffers(layer: ParticleLayer, positions: Float32Array, seeds: Float32Array) {
+    const geom = layer.geometry;
+    const count = seeds.length;
+    const texSize = Math.max(1, Math.ceil(Math.sqrt(count)));
+    if (layer.count === count && geom.getAttribute('position') && geom.getAttribute('aSeed') && geom.getAttribute('aUv')) {
+      const posAttr = geom.getAttribute('position') as THREE.BufferAttribute;
+      const seedAttr = geom.getAttribute('aSeed') as THREE.BufferAttribute;
+      (posAttr.array as Float32Array).set(positions);
+      (seedAttr.array as Float32Array).set(seeds);
+      posAttr.needsUpdate = true;
+      seedAttr.needsUpdate = true;
+    } else {
+      geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+      geom.setAttribute('aSeed', new THREE.BufferAttribute(new Float32Array(seeds), 1));
+      geom.setAttribute('aUv', new THREE.BufferAttribute(this.buildUvBuffer(count, texSize), 2));
+      layer.count = count;
+    }
+    geom.computeBoundingSphere();
+  }
+
+  private syncParticles(state: QuantumState, count: number, key: string) {
+    if (!this.currParticles || !this.prevParticles) return;
+
+    const curr = this.currParticles;
+    const prev = this.prevParticles;
+
+    const orbitalPrefix = `${state.n}:${state.l}:${state.m}:`;
+    const orbitalChanged = curr.stateKey !== '' && !curr.stateKey.startsWith(orbitalPrefix);
+
+    if (orbitalChanged && this.isTransitioning) {
+      const oldPos = curr.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+      const oldSeed = curr.geometry.getAttribute('aSeed') as THREE.BufferAttribute | undefined;
+      if (oldPos && oldSeed) {
+        this.writeLayerBuffers(prev, oldPos.array as Float32Array, oldSeed.array as Float32Array);
+        prev.stateKey = curr.stateKey;
+      }
+    } else if (!this.isTransitioning) {
+      prev.points.visible = false;
+    }
+
+    const samples = this.mathService.generateParticleSamples(state, count);
+    this.writeLayerBuffers(curr, samples.positions, samples.seeds);
+
+    const mixValue = this.isTransitioning ? undefined : 1.0;
+    const alphaScale = this.computeParticleAlphaScale(count);
+    for (const layer of this.getParticleLayers()) {
+      this.copyQuantumUniforms(layer.material.uniforms, true, mixValue);
+      layer.material.uniforms['uAlphaScale'].value = alphaScale;
+    }
+
+    this.initSimulation(samples.positions, count);
+
+    curr.stateKey = key;
   }
 
   private updateControls(speed: number) {
@@ -338,25 +611,37 @@ export class OrbitalRenderingService {
 
   resize(width: number, height: number) {
     if (!this.isInitialized) return;
+    this.pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
     this.renderer.setSize(width, height);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(this.pixelRatio);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
+    this.setParticleUniform('uPixelRatio', this.pixelRatio);
   }
 
   private generateGradientMaps() {
-    this.gradientMaps[0] = this.createCanvasGradient([
+    this.gradientMaps[ColorTheme.Phase] = this.createCanvasGradient([
       { offset: 0.00, color: '#ff3232' },
       { offset: 0.50, color: '#ff3232' },
       { offset: 0.50, color: '#3296ff' },
       { offset: 1.00, color: '#3296ff' },
     ], THREE.NearestFilter);
 
-    this.gradientMaps[1] = this.createCanvasGradient([
+    this.gradientMaps[ColorTheme.Heatmap] = this.createCanvasGradient([
       { offset: 0.0, color: '#000000' },
       { offset: 0.3, color: '#aa0000' },
       { offset: 0.6, color: '#ffcc00' },
       { offset: 1.0, color: '#ffffff' },
+    ], THREE.LinearFilter);
+
+    this.gradientMaps[ColorTheme.Rainbow] = this.createCanvasGradient([
+      { offset: 0.00, color: '#2e1065' },
+      { offset: 0.18, color: '#2563eb' },
+      { offset: 0.36, color: '#06b6d4' },
+      { offset: 0.54, color: '#22c55e' },
+      { offset: 0.72, color: '#facc15' },
+      { offset: 0.86, color: '#f97316' },
+      { offset: 1.00, color: '#ef4444' },
     ], THREE.LinearFilter);
   }
 
@@ -396,7 +681,7 @@ export class OrbitalRenderingService {
   private setupProceduralBox() {
     const geometry = new THREE.BoxGeometry(2, 2, 2);
     const initialNorms = this.mathService.getNormalizationConstants({ n: 2, l: 1, m: 0 });
-    const maxRad = initialNorms.boxScale * 1.74;
+    const maxRad = initialNorms.boxScale * MAX_RAD_MULT;
 
     const radialData = this.mathService.generateRadialBuffer(
       { n: 2, l: 1, m: 0 },
@@ -416,8 +701,8 @@ export class OrbitalRenderingService {
         uGradientMap: { value: this.gradientMaps[0] },
         uUseAbsoluteVal: { value: 0.0 },
         uIsoLines: { value: 0.0 },
-        uShowCloud: { value: 1.0 },
-        uShowSurface: { value: 0.0 },
+        uShowCloud: { value: 0.0 },
+        uShowSurface: { value: 1.0 },
         uContourFreq: { value: DEFAULT_SETTINGS.contourDensity },
         uSliceX: { value: DEFAULT_SETTINGS.sliceX },
         uSliceY: { value: DEFAULT_SETTINGS.sliceY },
@@ -504,20 +789,252 @@ export class OrbitalRenderingService {
     this.scene.add(this.marchingCubes);
   }
 
+  private createParticleLayer(isPrev: boolean): ParticleLayer {
+    const geometry = new THREE.BufferGeometry();
+    const material = new THREE.ShaderMaterial({
+      uniforms: {
+        uSimTex: { value: null },
+        uUseSim: { value: 0.0 },
+        uTime: { value: 0.0 },
+        uMix: { value: 1.0 },
+        uIsPrev: { value: isPrev ? 1.0 : 0.0 },
+        uPointSize: { value: DEFAULT_SETTINGS.particleSize },
+        uPixelRatio: { value: this.pixelRatio },
+        uShimmer: { value: DEFAULT_SETTINGS.particleShimmer },
+        uSliceX: { value: DEFAULT_SETTINGS.sliceX },
+        uSliceY: { value: DEFAULT_SETTINGS.sliceY },
+        uSliceZ: { value: DEFAULT_SETTINGS.sliceZ },
+        uGradientMap: { value: this.gradientMaps[ColorTheme.Phase] },
+        uUseAbsoluteVal: { value: 0.0 },
+        uOpacity: { value: DEFAULT_SETTINGS.opacity },
+        uGlow: { value: DEFAULT_SETTINGS.glow },
+        uAlphaScale: { value: 1.0 },
+        ...this.createQuantumUniforms(true)
+      },
+      vertexShader: PARTICLE_VERTEX_SHADER,
+      fragmentShader: PARTICLE_FRAGMENT_SHADER,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+
+    const points = new THREE.Points(geometry, material);
+    points.visible = false;
+    points.frustumCulled = false;
+    points.renderOrder = isPrev ? 1 : 2;
+    this.scene.add(points);
+
+    return { points, geometry, material, count: 0, stateKey: '' };
+  }
+
+  private setupParticles() {
+    this.currParticles = this.createParticleLayer(false);
+    this.prevParticles = this.createParticleLayer(true);
+  }
+
+  private setupSimulation() {
+    this.simScene = new THREE.Scene();
+    this.simCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+    this.simInitMaterial = new THREE.ShaderMaterial({
+      uniforms: {
+        uInitTex: { value: null },
+        ...this.createQuantumUniforms(false)
+      },
+      vertexShader: SIM_VERTEX_SHADER,
+      fragmentShader: SIM_INIT_FRAGMENT_SHADER,
+      depthTest: false,
+      depthWrite: false
+    });
+
+    this.simAdvectMaterial = new THREE.ShaderMaterial({
+      uniforms: {
+        uSimTex: { value: null },
+        uDt: { value: 0.0 },
+        uSpinStrength: { value: DEFAULT_SETTINGS.spinCurrent },
+        ...this.createQuantumUniforms(false)
+      },
+      vertexShader: SIM_VERTEX_SHADER,
+      fragmentShader: SIM_ADVECT_FRAGMENT_SHADER,
+      depthTest: false,
+      depthWrite: false
+    });
+
+    const quadGeo = new THREE.PlaneGeometry(2, 2);
+    this.simQuad = new THREE.Mesh(quadGeo, this.simInitMaterial);
+    this.simQuad.frustumCulled = false;
+    this.simScene.add(this.simQuad);
+  }
+
+  private ensureSimTargets(texSize: number) {
+    if (this.simRTs && this.simTexSize === texSize) return;
+    if (this.simRTs) {
+      this.simRTs[0].dispose();
+      this.simRTs[1].dispose();
+    }
+    const opts: THREE.RenderTargetOptions = {
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
+      wrapS: THREE.ClampToEdgeWrapping,
+      wrapT: THREE.ClampToEdgeWrapping,
+      format: THREE.RGBAFormat,
+      type: this.simTexType,
+      depthBuffer: false,
+      stencilBuffer: false
+    };
+    this.simRTs = [
+      new THREE.WebGLRenderTarget(texSize, texSize, opts),
+      new THREE.WebGLRenderTarget(texSize, texSize, opts)
+    ];
+    this.simTexSize = texSize;
+    this.simReadIdx = 0;
+  }
+
+  private renderSimPass(material: THREE.ShaderMaterial, targets: THREE.WebGLRenderTarget[]) {
+    if (!this.simScene || !this.simCamera || !this.simQuad) return;
+    this.simQuad.material = material;
+    const prevRT = this.renderer.getRenderTarget();
+    for (const target of targets) {
+      this.renderer.setRenderTarget(target);
+      this.renderer.render(this.simScene, this.simCamera);
+    }
+    this.renderer.setRenderTarget(prevRT);
+  }
+
+  private initSimulation(positions: Float32Array, count: number) {
+    if (!this.simInitMaterial || !this.currParticles) return;
+
+    const texSize = Math.max(1, Math.ceil(Math.sqrt(count)));
+    this.ensureSimTargets(texSize);
+    if (!this.simRTs) return;
+
+    const data = new Float32Array(texSize * texSize * 4);
+    for (let i = 0; i < count; i++) {
+      const i3 = i * 3;
+      const i4 = i * 4;
+      data[i4] = positions[i3];
+      data[i4 + 1] = positions[i3 + 1];
+      data[i4 + 2] = positions[i3 + 2];
+      data[i4 + 3] = 0.0;
+    }
+
+    const initTex = new THREE.DataTexture(data, texSize, texSize, THREE.RGBAFormat, THREE.FloatType);
+    initTex.minFilter = THREE.NearestFilter;
+    initTex.magFilter = THREE.NearestFilter;
+    initTex.wrapS = THREE.ClampToEdgeWrapping;
+    initTex.wrapT = THREE.ClampToEdgeWrapping;
+    initTex.needsUpdate = true;
+
+    const iu = this.simInitMaterial.uniforms;
+    iu['uInitTex'].value = initTex;
+    this.copyQuantumUniforms(iu, false);
+
+    this.renderSimPass(this.simInitMaterial, this.simRTs);
+    initTex.dispose();
+
+    this.simReadIdx = 0;
+    this.hasSimState = true;
+    this.currParticles.material.uniforms['uSimTex'].value = this.simRTs[0].texture;
+    this.currParticles.material.uniforms['uUseSim'].value = 1.0;
+  }
+
+  private stepSimulation(dt: number) {
+    if (!this.hasSimState || !this.simRTs || !this.simAdvectMaterial || !this.currParticles) return;
+
+    const readRT = this.simRTs[this.simReadIdx];
+    const writeIdx = 1 - this.simReadIdx;
+    const writeRT = this.simRTs[writeIdx];
+
+    const au = this.simAdvectMaterial.uniforms;
+    au['uSimTex'].value = readRT.texture;
+    au['uDt'].value = dt;
+    au['uSpinStrength'].value = this.spinCurrent;
+    this.copyQuantumUniforms(au, false);
+
+    this.renderSimPass(this.simAdvectMaterial, [writeRT]);
+
+    this.simReadIdx = writeIdx;
+    this.currParticles.material.uniforms['uSimTex'].value = writeRT.texture;
+    this.currParticles.material.uniforms['uUseSim'].value = 1.0;
+  }
+
+  private setupSlicePlanes() {
+    this.slicePlaneGeometry = new THREE.PlaneGeometry(2, 2);
+    const configs: { axis: 'x' | 'y' | 'z'; vec: THREE.Vector3; rot: THREE.Euler }[] = [
+      { axis: 'x', vec: new THREE.Vector3(1, 0, 0), rot: new THREE.Euler(0, Math.PI / 2, 0) },
+      { axis: 'y', vec: new THREE.Vector3(0, 1, 0), rot: new THREE.Euler(-Math.PI / 2, 0, 0) },
+      { axis: 'z', vec: new THREE.Vector3(0, 0, 1), rot: new THREE.Euler(0, 0, 0) }
+    ];
+
+    for (const cfg of configs) {
+      const material = new THREE.ShaderMaterial({
+        uniforms: {
+          uGradientMap: { value: this.gradientMaps[0] },
+          uUseAbsoluteVal: { value: 0.0 },
+          uOpacity: { value: DEFAULT_SETTINGS.opacity },
+          uContourFreq: { value: DEFAULT_SETTINGS.contourDensity },
+          uGlow: { value: DEFAULT_SETTINGS.glow },
+          uTime: { value: 0.0 },
+          uSliceX: { value: DEFAULT_SETTINGS.sliceX },
+          uSliceY: { value: DEFAULT_SETTINGS.sliceY },
+          uSliceZ: { value: DEFAULT_SETTINGS.sliceZ },
+          uPlaneAxis: { value: cfg.vec },
+          uPlaneOffset: { value: 0.0 },
+          ...this.createQuantumUniforms(true),
+          uMix: { value: 1.0 }
+        },
+        vertexShader: SLICE_VERTEX_SHADER,
+        fragmentShader: SLICE_FRAGMENT_SHADER,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending
+      });
+
+      const mesh = new THREE.Mesh(this.slicePlaneGeometry, material);
+      mesh.rotation.copy(cfg.rot);
+      mesh.visible = false;
+      mesh.renderOrder = 3;
+      this.scene.add(mesh);
+      this.slicePlanes.push({ mesh, material, axis: cfg.axis });
+    }
+  }
+
   private animate = () => {
     this.animationFrameId = requestAnimationFrame(this.animate);
 
+    const now = performance.now();
+    const dt = Math.min(Math.max((now - this.lastFrameTime) * 0.001, 0.0), 0.033);
+    this.lastFrameTime = now;
+    const elapsed = (now - this.startTime) * 0.001;
+
     if (this.isTransitioning && this.volMaterial) {
-      const now = performance.now();
       const progress = (now - this.transitionStartTime) / this.transitionDuration;
+      let mixValue = 1.0;
 
       if (progress >= 1.0) {
-        this.volMaterial.uniforms['uMix'].value = 1.0;
         this.isTransitioning = false;
       } else {
-        const smoothT = progress * progress * (3.0 - 2.0 * progress);
-        this.volMaterial.uniforms['uMix'].value = smoothT;
+        mixValue = progress * progress * (3.0 - 2.0 * progress);
       }
+
+      this.volMaterial.uniforms['uMix'].value = mixValue;
+      this.setParticleUniform('uMix', mixValue);
+      if (this.prevParticles && !this.isTransitioning) {
+        this.prevParticles.points.visible = false;
+      }
+      for (const entry of this.slicePlanes) {
+        entry.material.uniforms['uMix'].value = mixValue;
+      }
+    }
+
+    if (this.currParticles?.points.visible && !this.isTransitioning && this.spinCurrent > 0.001 && this.hasSimState) {
+      this.stepSimulation(dt);
+    }
+
+    this.setParticleUniform('uTime', elapsed);
+    for (const entry of this.slicePlanes) {
+      entry.material.uniforms['uTime'].value = elapsed;
     }
 
     if (this.stats) this.stats.update();
@@ -533,13 +1050,35 @@ export class OrbitalRenderingService {
 
   private dispose() {
     cancelAnimationFrame(this.animationFrameId);
+    if (this.controls) this.controls.dispose();
     if (this.renderer) this.renderer.dispose();
+    if (this.volMesh) this.volMesh.geometry.dispose();
     if (this.volMaterial) this.volMaterial.dispose();
+    if (this.marchingCubes) this.marchingCubes.geometry.dispose();
     if (this.meshMaterial) this.meshMaterial.dispose();
+    if (this.currParticles) {
+      this.currParticles.material.dispose();
+      this.currParticles.geometry.dispose();
+    }
+    if (this.prevParticles) {
+      this.prevParticles.material.dispose();
+      this.prevParticles.geometry.dispose();
+    }
+    if (this.simRTs) {
+      this.simRTs[0].dispose();
+      this.simRTs[1].dispose();
+    }
+    if (this.simQuad) this.simQuad.geometry.dispose();
+    if (this.simInitMaterial) this.simInitMaterial.dispose();
+    if (this.simAdvectMaterial) this.simAdvectMaterial.dispose();
+    if (this.slicePlaneGeometry) this.slicePlaneGeometry.dispose();
+    for (const entry of this.slicePlanes) {
+      entry.material.dispose();
+    }
     if (this.volumeTexture) this.volumeTexture.dispose();
     if (this.radialTextureCurr) this.radialTextureCurr.dispose();
     if (this.radialTexturePrev) this.radialTexturePrev.dispose();
     if (this.stats) this.stats.dom.remove();
-    Object.values(this.gradientMaps).forEach(t => t.dispose());
+    Object.values(this.gradientMaps).forEach(t => t?.dispose());
   }
 }
